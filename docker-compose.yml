@@ -1,0 +1,206 @@
+name: htpc
+
+# Services are enabled via COMPOSE_PROFILES in .env.
+# Manage the stack with: ./stack.sh {init|up|down|restart|configure|vpn|status|logs|update|doctor}
+#
+# Profiles:
+#   novpn | vpn  -> qBittorrent direct OR behind Gluetun WireGuard (pick one)
+#   sabnzbd, prowlarr, sonarr, radarr, bazarr, jellyfin, seerr
+
+x-common: &common
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-lsio-env: &lsio-env
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  TZ: ${TZ:-UTC}
+
+services:
+  # ---- VPN gateway (active in "vpn" profile) ----
+  gluetun:
+    <<: *common
+    image: qmcgaw/gluetun:v3
+    container_name: gluetun
+    profiles: [vpn]
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: ${VPN_SERVICE_PROVIDER:-mullvad}
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY:-${MULLVAD_PRIVATE_KEY:-}}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES:-}
+      SERVER_COUNTRIES: ${SERVER_COUNTRIES:-}
+      TZ: ${TZ:-UTC}
+      FIREWALL_INPUT_PORTS: ${QBIT_PORT:-8080}
+    volumes:
+      - ${CONFIG_DIR:-./config}/gluetun:/gluetun
+    networks:
+      default:
+        aliases:
+          - qbittorrent
+    ports:
+      - "127.0.0.1:${QBIT_PORT:-8080}:${QBIT_PORT:-8080}"
+      - "[::1]:${QBIT_PORT:-8080}:${QBIT_PORT:-8080}"
+
+  # ---- Torrent client (direct, active in "novpn" profile) ----
+  qbittorrent:
+    <<: *common
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    profiles: [novpn]
+    environment:
+      <<: *lsio-env
+      WEBUI_PORT: ${QBIT_PORT:-8080}
+      TORRENTING_PORT: 6881
+    volumes:
+      - ${CONFIG_DIR:-./config}/qbittorrent:/config
+      - ${DATA_DIR:-./data}:/data
+    ports:
+      - "127.0.0.1:${QBIT_PORT:-8080}:${QBIT_PORT:-8080}"
+      - "[::1]:${QBIT_PORT:-8080}:${QBIT_PORT:-8080}"
+
+  # ---- Torrent client (behind Gluetun, active in "vpn" profile) ----
+  qbittorrent-vpn:
+    <<: *common
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent-vpn
+    profiles: [vpn]
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      <<: *lsio-env
+      WEBUI_PORT: ${QBIT_PORT:-8080}
+      TORRENTING_PORT: 6881
+    volumes:
+      - ${CONFIG_DIR:-./config}/qbittorrent:/config
+      - ${DATA_DIR:-./data}:/data
+
+  # ---- Usenet downloader ----
+  sabnzbd:
+    <<: *common
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    profiles: [sabnzbd]
+    environment:
+      <<: *lsio-env
+    volumes:
+      - ${CONFIG_DIR:-./config}/sabnzbd:/config
+      - ${DATA_DIR:-./data}:/data
+    ports:
+      - "127.0.0.1:${SABNZBD_PORT:-8085}:8080"
+      - "[::1]:${SABNZBD_PORT:-8085}:8080"
+
+  # ---- Indexer manager ----
+  prowlarr:
+    <<: *common
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    profiles: [prowlarr]
+    environment:
+      <<: *lsio-env
+    volumes:
+      - ${CONFIG_DIR:-./config}/prowlarr:/config
+    ports:
+      - "127.0.0.1:${PROWLARR_PORT:-9696}:9696"
+      - "[::1]:${PROWLARR_PORT:-9696}:9696"
+
+  # ---- TV automation ----
+  sonarr:
+    <<: *common
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    profiles: [sonarr]
+    environment:
+      <<: *lsio-env
+    volumes:
+      - ${CONFIG_DIR:-./config}/sonarr:/config
+      - ${DATA_DIR:-./data}:/data
+    ports:
+      - "127.0.0.1:${SONARR_PORT:-8989}:8989"
+      - "[::1]:${SONARR_PORT:-8989}:8989"
+
+  # ---- Movie automation ----
+  radarr:
+    <<: *common
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    profiles: [radarr]
+    environment:
+      <<: *lsio-env
+    volumes:
+      - ${CONFIG_DIR:-./config}/radarr:/config
+      - ${DATA_DIR:-./data}:/data
+    ports:
+      - "127.0.0.1:${RADARR_PORT:-7878}:7878"
+      - "[::1]:${RADARR_PORT:-7878}:7878"
+
+  # ---- Subtitle automation ----
+  bazarr:
+    <<: *common
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    profiles: [bazarr]
+    environment:
+      <<: *lsio-env
+    volumes:
+      - ${CONFIG_DIR:-./config}/bazarr:/config
+      - ${DATA_DIR:-./data}:/data
+    ports:
+      - "127.0.0.1:${BAZARR_PORT:-6767}:6767"
+      - "[::1]:${BAZARR_PORT:-6767}:6767"
+
+  # ---- Media server (read-only access to /data/media only) ----
+  jellyfin:
+    <<: *common
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    profiles: [jellyfin]
+    environment:
+      <<: *lsio-env
+    volumes:
+      - ${CONFIG_DIR:-./config}/jellyfin:/config
+      - ${DATA_DIR:-./data}/media:/data/media:ro
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-992}"
+      - "${VIDEO_GID:-44}"
+    ports:
+      - "127.0.0.1:${JELLYFIN_PORT:-8096}:8096"
+      - "[::1]:${JELLYFIN_PORT:-8096}:8096"
+
+  # ---- Media request manager (Jellyfin/Sonarr/Radarr) ----
+  seerr:
+    <<: *common
+    image: ghcr.io/seerr-team/seerr:latest
+    container_name: seerr
+    profiles: [seerr]
+    init: true
+    environment:
+      LOG_LEVEL: info
+      TZ: ${TZ:-UTC}
+      PORT: 5055
+    volumes:
+      - ${CONFIG_DIR:-./config}/seerr:/app/config
+    ports:
+      - "127.0.0.1:${SEERR_PORT:-5055}:5055"
+      - "[::1]:${SEERR_PORT:-5055}:5055"
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:5055/api/v1/settings/public || exit 1
+      start_period: 20s
+      timeout: 3s
+      interval: 15s
+      retries: 3
